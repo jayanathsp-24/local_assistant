@@ -1,0 +1,12 @@
+# Top-level runtime dependencies. Exact versions and hashes are generated later with
+#   pip-compile --generate-hashes requirements.in -o requirements.txt
+# Python 3.14 note: before installing, the human checks each package has a usable build:
+#   pip install --dry-run --only-binary=:all: <package>
+# llama-cpp-python compiles from source; build it with CMAKE_BUILD_PARALLEL_LEVEL=2
+llama-cpp-python
+faster-whisper
+sounddevice
+numpy
+webrtcvad-wheels
+openwakeword
+piper-tts

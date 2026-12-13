@@ -1,0 +1,6 @@
+# Tools used while developing; not needed at runtime.
+pytest
+ruff
+pip-audit
+pip-tools
+huggingface_hub[cli]
