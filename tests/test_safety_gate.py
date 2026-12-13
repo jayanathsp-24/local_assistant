@@ -9,13 +9,11 @@ import subprocess
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock, Mock, call, mock_open, patch
+from unittest.mock import MagicMock, Mock, call, patch
 
 import pytest
 
-import ears
 import main
-import voice
 from tools import apps
 
 
@@ -321,17 +319,7 @@ def test_denied_confirmation_is_logged(gate, audit):
     ]
 
 
-# Rule 12: console stubs perform I/O in memory without audio files.
-def test_console_stubs():
-    with (
-        patch("builtins.input", return_value="hello"),
-        patch("builtins.print") as display,
-        patch("builtins.open", mock_open()) as opened,
-    ):
-        voice.speak(ears.record_until_silence())
-    display.assert_called_once_with("hello")
-    opened.assert_not_called()
-
+# Rule 12 is exercised by the in-memory capture and playback tests in test_voice_io.py.
 
 # Rule 13: missing utilities, unknown session or broken confirmation all deny execution.
 @pytest.mark.parametrize(
