@@ -1,7 +1,7 @@
 """Open validated web addresses in Brave."""
 
 import re
-from urllib.parse import urlsplit
+from urllib.parse import quote_plus, urlsplit
 
 from config import BROWSER
 
@@ -30,3 +30,33 @@ def open_url(url: str) -> str:
     _ = parts.port
     detached([BROWSER, "--new-tab", url])
     return f"Opened {url} in a new tab."
+
+
+@tool("web_search", "Open a Brave Search query in a new tab", ["query"])
+def web_search(query: str) -> str:
+    """Pass an encoded query to Brave."""
+    if (
+        not isinstance(query, str)
+        or not query.strip()
+        or len(query) > 300
+        or not query.isprintable()
+    ):
+        raise ValueError("Invalid search query")
+    detached(
+        [BROWSER, "--new-tab", "https://search.brave.com/search?q=" + quote_plus(query)]
+    )
+    return "Opened search in Brave."
+
+
+@tool("new_brave_window", "Open a new Brave window", [])
+def new_brave_window() -> str:
+    """Launch a new Brave window."""
+    detached([BROWSER, "--new-window"])
+    return "Opened a new window."
+
+
+@tool("private_brave_window", "Open a private Brave window", [])
+def private_brave_window() -> str:
+    """Launch a private Brave window."""
+    detached([BROWSER, "--incognito"])
+    return "Opened a private window."

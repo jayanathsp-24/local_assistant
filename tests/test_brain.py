@@ -44,10 +44,8 @@ def test_decide_uses_registered_schema_and_reuses_model(llama):
     assert response_format["type"] == "json_object"
     variants = response_format["schema"]["oneOf"]
     assert {v["properties"]["tool"]["const"] for v in variants} == {
+        *brain.TOOLS,
         "chat",
-        "open_url",
-        "current_time",
-        "disk_usage",
     }
 
 
@@ -78,3 +76,23 @@ def test_summary_has_no_tools_or_history(llama):
     assert system["role"] == "system"
     assert data["role"] == "user"
     assert json.loads(data["content"])["result"] == "8G free"
+
+
+@pytest.mark.parametrize(
+    "choice",
+    [
+        {"tool": "set_volume", "args": {"percent": 40}},
+        {"tool": "biggest_folders", "args": {}},
+        {"tool": "disk_health", "args": {}},
+    ],
+)
+def test_m2_argument_types_and_defaults(llama, choice):
+    answer(llama, json.dumps(choice))
+    assert brain.decide("test") == choice
+
+
+def test_search_text_containing_commands_stays_one_request(llama):
+    query = "pause the music and set volume to 30"
+    choice = {"tool": "web_search", "args": {"query": query}}
+    answer(llama, json.dumps(choice))
+    assert brain.decide_steps("Search for " + query) == [choice]

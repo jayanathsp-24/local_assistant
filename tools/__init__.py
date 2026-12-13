@@ -1,5 +1,5 @@
 """Import tool modules so their decorators register the available tools."""
 
-from . import browser, doctor, system
+from . import apps, browser, doctor, files, media, system
 
-__all__ = ["browser", "doctor", "system"]
+__all__ = ["apps", "browser", "doctor", "files", "media", "system"]

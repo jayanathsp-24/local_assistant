@@ -6,7 +6,7 @@ import os
 import subprocess
 
 import config
-from brain import decide
+from brain import decide_steps
 from tools.registry import TOOLS, validate_args
 
 logger = logging.getLogger(__name__)
@@ -14,7 +14,25 @@ logger = logging.getLogger(__name__)
 
 def handle_line(line: str) -> None:
     """Display a decision and dispatch an allowlisted safe tool."""
-    choice = decide(line)
+    for choice in decide_steps(line):
+        try:
+            _dispatch(choice)
+        except (
+            FileNotFoundError,
+            subprocess.CalledProcessError,
+            subprocess.TimeoutExpired,
+        ) as exc:
+            name = choice["tool"]
+            logger.warning("Tool failed: %s (%s)", name, type(exc).__name__)
+            if isinstance(exc, FileNotFoundError):
+                print(f"{name}: required program unavailable.")
+            elif isinstance(exc, subprocess.TimeoutExpired):
+                print(f"{name}: command timed out.")
+            else:
+                print(f"{name}: command exited with status {exc.returncode}.")
+
+
+def _dispatch(choice: dict) -> None:
     name, args = choice["tool"], choice["args"]
     print(json.dumps(choice))
     if name == "chat":

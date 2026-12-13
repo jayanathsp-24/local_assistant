@@ -1,10 +1,13 @@
 """Local model calls for tool selection and independent result summaries."""
 
+import inspect
 import json
+import re
 from functools import lru_cache
 from typing import Any
 
 import config
+from tools.apps import APPS
 from tools.registry import TOOLS, validate_args
 
 
@@ -31,16 +34,58 @@ def _content(**options: Any) -> str:
     return content.strip()
 
 
+def _explicit_choice(clause: str) -> dict | None:
+    """Recognize complete, unambiguous local commands."""
+    clause = clause.removeprefix("please ").strip()
+    app = re.fullmatch(r"(?:open|launch|start) (?:the )?(.+?)(?: app)?", clause)
+    if app and app[1] in APPS:
+        return {"tool": "open_app", "args": {"name": app[1]}}
+    if re.fullmatch(r"pause(?: (?:the )?(?:music|playback|audio|song))?", clause):
+        return {"tool": "play_pause", "args": {"action": "pause"}}
+    volume = re.fullmatch(
+        r"set (?:the )?volume (?:to )?([0-9]{1,3})(?: ?%| percent)?", clause
+    )
+    if volume:
+        return {"tool": "set_volume", "args": {"percent": int(volume[1])}}
+    return None
+
+
+def decide_steps(user_text: str) -> list[dict]:
+    """Split a compound instruction only when every clause is recognized."""
+    normalized = " ".join(user_text.lower().split()).rstrip(".!?")
+    clauses = re.split(r",? and (?:then )?", normalized)
+    if len(clauses) > 1:
+        choices = [_explicit_choice(clause) for clause in clauses]
+        if all(choice is not None for choice in choices):
+            return choices
+    return [decide(user_text)]
+
+
 def decide(user_text: str, history: list[dict[str, str]] | None = None) -> dict:
     """Choose one registered tool or a short chat reply."""
+    explicit = _explicit_choice(" ".join(user_text.lower().split()).rstrip(".!?"))
+    if explicit is not None:
+        return explicit
     catalog = [
         f"{name}({', '.join(t['params'])}): {t['description']}"
         for name, t in TOOLS.items()
     ]
     variants = []
-    for name, params in [(key, entry["params"]) for key, entry in TOOLS.items()] + [
-        ("chat", ["reply"])
-    ]:
+    for name in [*TOOLS, "chat"]:
+        if name == "chat":
+            properties = {"reply": {"type": "string"}}
+            required = ["reply"]
+        else:
+            parameters = inspect.signature(TOOLS[name]["fn"]).parameters
+            properties = {
+                key: {"type": "integer" if param.annotation is int else "string"}
+                for key, param in parameters.items()
+            }
+            required = [
+                key
+                for key, param in parameters.items()
+                if param.default is inspect.Parameter.empty
+            ]
         variants.append(
             {
                 "type": "object",
@@ -48,8 +93,8 @@ def decide(user_text: str, history: list[dict[str, str]] | None = None) -> dict:
                     "tool": {"const": name},
                     "args": {
                         "type": "object",
-                        "properties": {p: {"type": "string"} for p in params},
-                        "required": params,
+                        "properties": properties,
+                        "required": required,
                         "additionalProperties": False,
                     },
                 },
@@ -63,6 +108,7 @@ def decide(user_text: str, history: list[dict[str, str]] | None = None) -> dict:
             {
                 "role": "system",
                 "content": "Choose a tool and supply its named arguments. "
+                f"Use open_app for installed apps ({', '.join(APPS)}). Never invent a URL. "
                 "If none fits, choose chat with one short string argument named reply.\n"
                 + "\n".join(catalog),
             },
@@ -89,10 +135,14 @@ def decide(user_text: str, history: list[dict[str, str]] | None = None) -> dict:
         if not isinstance(name, str) or name not in TOOLS:
             raise ValueError("Unknown tool")
         validate_args(TOOLS[name], args)
-        if set(args) != set(TOOLS[name]["params"]) or not all(
-            isinstance(v, str) for v in args.values()
-        ):
-            raise ValueError("Arguments do not match the M1 tool schema")
+        signature = inspect.signature(TOOLS[name]["fn"])
+        try:
+            signature.bind(**args)
+        except TypeError as exc:
+            raise ValueError("Missing tool argument") from exc
+        for key, value in args.items():
+            if type(value) is not signature.parameters[key].annotation:
+                raise ValueError("Incorrect tool argument type")
     return choice
 
 
