@@ -27,7 +27,7 @@ Facts about the development machine and the rules they imply. The "Measured by t
 | Project drive mounted noexec? | No |
 | Free space on `/` after cleanup | About 10 GB |
 | Python 3.14 wheel check result (`pip install --dry-run --only-binary=:all: ...`) | Passed |
-| Model tier chosen (3B or 1.5B) | 1.5B |
+| Model tier chosen (3B or 1.5B) | 3B |
 
 ## Rules implied by these facts
 
