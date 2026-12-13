@@ -8,7 +8,7 @@ from typing import Any
 
 import config
 from tools.apps import APPS
-from tools.registry import TOOLS, validate_args
+from tools.registry import TOOLS, validate_call
 
 
 @lru_cache(maxsize=1)
@@ -50,7 +50,9 @@ def _explicit_choice(clause: str) -> dict | None:
     return None
 
 
-def decide_steps(user_text: str) -> list[dict]:
+def decide_steps(
+    user_text: str, history: list[dict[str, str]] | None = None
+) -> list[dict]:
     """Split a compound instruction only when every clause is recognized."""
     normalized = " ".join(user_text.lower().split()).rstrip(".!?")
     clauses = re.split(r",? and (?:then )?", normalized)
@@ -58,7 +60,7 @@ def decide_steps(user_text: str) -> list[dict]:
         choices = [_explicit_choice(clause) for clause in clauses]
         if all(choice is not None for choice in choices):
             return choices
-    return [decide(user_text)]
+    return [decide(user_text, history)]
 
 
 def decide(user_text: str, history: list[dict[str, str]] | None = None) -> dict:
@@ -134,15 +136,7 @@ def decide(user_text: str, history: list[dict[str, str]] | None = None) -> dict:
     else:
         if not isinstance(name, str) or name not in TOOLS:
             raise ValueError("Unknown tool")
-        validate_args(TOOLS[name], args)
-        signature = inspect.signature(TOOLS[name]["fn"])
-        try:
-            signature.bind(**args)
-        except TypeError as exc:
-            raise ValueError("Missing tool argument") from exc
-        for key, value in args.items():
-            if type(value) is not signature.parameters[key].annotation:
-                raise ValueError("Incorrect tool argument type")
+        validate_call(TOOLS[name], args)
     return choice
 
 

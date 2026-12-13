@@ -56,3 +56,17 @@ def validate_args(tool: Tool, args: object) -> dict[str, str | int | float]:
         if len(str(value)) > 300:
             raise ValueError("Argument exceeds 300 characters")
     return args.copy()
+
+
+def validate_call(tool: Tool, args: object) -> dict[str, str | int | float]:
+    """Check scalar limits, required parameters and exact argument types."""
+    validated = validate_args(tool, args)
+    signature = inspect.signature(tool["fn"])
+    try:
+        signature.bind(**validated)
+    except TypeError as exc:
+        raise ValueError("Missing tool argument") from exc
+    for key, value in validated.items():
+        if type(value) is not signature.parameters[key].annotation:
+            raise ValueError("Incorrect tool argument type")
+    return validated
