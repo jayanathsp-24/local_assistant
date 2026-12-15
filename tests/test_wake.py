@@ -6,7 +6,6 @@ from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, call, patch
 
-import numpy as np
 import pytest
 
 import main
@@ -56,7 +55,7 @@ def test_loads_configured_local_onnx_paths(monkeypatch):
 def test_pause_closes_stream_before_notification_and_resume_reopens(monkeypatch):
     state = main._Activation()
     events = []
-    frame = np.zeros((1280, 1), dtype=np.int16)
+    frame = Mock(spec=["reshape"])
     model = Mock()
 
     @contextmanager
@@ -74,7 +73,8 @@ def test_pause_closes_stream_before_notification_and_resume_reopens(monkeypatch)
             events.append("closed")
 
     def predict(audio):
-        assert audio.dtype == np.int16 and audio.shape == (1280,)
+        assert audio is frame.reshape.return_value
+        frame.reshape.assert_called_with(-1)
         if events.count("open") == 1:
             state.toggle_pause()
         return {"hey_jarvis_v0.1": 0.99}

@@ -3,8 +3,6 @@
 from collections import deque
 from functools import lru_cache
 
-import numpy as np
-
 import config
 
 _FRAME_MS = 30
@@ -66,6 +64,8 @@ def record_until_silence(
                 break
     if not pcm:
         return ""
+    import numpy as np
+
     audio = np.frombuffer(pcm, dtype=np.int16).astype(np.float32)
     audio /= 32768.0
     del pcm

@@ -1,12 +1,12 @@
 """Exercise the audio path without devices, model weights, or audio files."""
 
 import io
+import struct
 import subprocess
 import sys
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
 
-import numpy as np
 import pytest
 
 import config
@@ -22,15 +22,17 @@ def capture(monkeypatch):
     vad = Mock()
     monkeypatch.setitem(sys.modules, "sounddevice", sd)
     monkeypatch.setitem(sys.modules, "webrtcvad", vad)
-    return sd, stream, vad.Vad.return_value
+    numpy = MagicMock()
+    monkeypatch.setitem(sys.modules, "numpy", numpy)
+    return sd, stream, vad.Vad.return_value, numpy
 
 
 def frame(value):
-    return np.full(480, value, dtype=np.int16).tobytes()
+    return struct.pack("=h", value) * 480
 
 
 def test_preroll_silence_and_float_audio(capture):
-    sd, stream, vad = capture
+    sd, stream, vad, numpy = capture
     flags = [False] * 10 + [True, False, True, False, False]
     vad.is_speech.side_effect = flags
     stream.read.side_effect = [(frame(i), False) for i in range(len(flags))]
@@ -48,15 +50,20 @@ def test_preroll_silence_and_float_audio(capture):
         samplerate=16000, channels=1, dtype="int16", blocksize=480
     )
     assert sd.RawInputStream.return_value.__exit__.called
-    audio = model.transcribe.call_args.args[0]
-    assert audio.dtype == np.float32
-    np.testing.assert_array_equal(audio, np.repeat(np.arange(2, 15), 480) / 32768)
-    assert model.transcribe.call_args.kwargs == {"language": "en", "beam_size": 1}
+    expected_pcm = b"".join(frame(i) for i in range(2, 15))
+    numpy.frombuffer.assert_called_once_with(expected_pcm, dtype=numpy.int16)
+    cast = numpy.frombuffer.return_value.astype
+    cast.assert_called_once_with(numpy.float32)
+    normalize = cast.return_value.__itruediv__
+    normalize.assert_called_once_with(32768.0)
+    model.transcribe.assert_called_once_with(
+        normalize.return_value, language="en", beam_size=1
+    )
     disk.assert_not_called()
 
 
 def test_no_speech_skips_model(capture):
-    _, stream, vad = capture
+    _, stream, vad, _ = capture
     vad.is_speech.return_value = False
     stream.read.return_value = (frame(0), False)
     with patch.object(ears, "_whisper") as whisper:
@@ -66,7 +73,7 @@ def test_no_speech_skips_model(capture):
 
 
 def test_continuous_speech_is_bounded(capture):
-    _, stream, vad = capture
+    _, stream, vad, _ = capture
     vad.is_speech.return_value = True
     stream.read.return_value = (frame(1), False)
     with patch.object(ears, "_whisper") as whisper:
@@ -77,7 +84,7 @@ def test_continuous_speech_is_bounded(capture):
 
 @pytest.mark.parametrize("bad_frame", [(frame(0), True), (b"", False)])
 def test_damaged_capture_is_discarded(capture, bad_frame):
-    sd, stream, _ = capture
+    sd, stream, _, _ = capture
     stream.read.return_value = bad_frame
     with patch.object(ears, "_whisper") as whisper, pytest.raises(RuntimeError):
         ears.record_until_silence()
