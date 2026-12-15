@@ -28,6 +28,7 @@ WHISPER_THREADS = 4
 PIPER_VOICE = MODELS / "piper/en/en_US/lessac/medium/en_US-lessac-medium.onnx"
 PIPER_RATE = 22050
 SAMPLE_RATE = 16000
+WAKE_MODEL_DIR = MODELS / "openwakeword"
 WAKE_WORD = "hey_jarvis"
 WAKE_THRESHOLD = 0.6
 

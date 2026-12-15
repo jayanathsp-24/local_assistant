@@ -9,6 +9,7 @@ import re
 import signal
 import stat
 import subprocess
+import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -254,18 +255,155 @@ def handle(text: str, history: list[dict[str, str]], audit: logging.Logger) -> N
         speak(result if len(result) < 120 else brain.summarize(text, name, result))
 
 
+class _Activation:
+    """Keep signal handlers free of locks, device I/O and subprocess calls."""
+
+    def __init__(self) -> None:
+        self.hotkey = False
+        self.pause_changes = 0
+        self.detected: int | None = None
+        self.busy = False
+        self.stop = threading.Event()
+        self.microphone = threading.Lock()
+
+    @property
+    def paused(self) -> bool:
+        return bool(self.pause_changes % 2)
+
+    def listen(self, *_: object) -> None:
+        if not self.busy:
+            self.hotkey = True
+
+    def toggle_pause(self, *_: object) -> None:
+        self.pause_changes += 1
+
+    def ready(self) -> bool:
+        return self.hotkey or (not self.paused and self.detected == self.pause_changes)
+
+
+@contextmanager
+def _user_signals(state: _Activation | None) -> Iterator[None]:
+    # Install before publishing the PID. Text mode has no wake microphone.
+    previous = signal.signal(signal.SIGUSR1, state.listen if state else signal.SIG_IGN)
+    try:
+        previous_pause = signal.signal(
+            signal.SIGUSR2, state.toggle_pause if state else signal.SIG_IGN
+        )
+        try:
+            yield
+        finally:
+            signal.signal(signal.SIGUSR2, previous_pause)
+    finally:
+        signal.signal(signal.SIGUSR1, previous)
+
+
+def _load_wake_model():
+    from openwakeword.model import Model
+
+    directory = config.WAKE_MODEL_DIR
+    return Model(
+        wakeword_model_paths=[str(directory / f"{config.WAKE_WORD}_v0.1.onnx")],
+        melspec_onnx_model_path=str(directory / "melspectrogram.onnx"),
+        embedding_onnx_model_path=str(directory / "embedding_model.onnx"),
+    )
+
+
+def _notify_pause(paused: bool, audit: logging.Logger) -> None:
+    message = "Wake-word listening paused" if paused else "Wake-word listening resumed"
+    try:
+        subprocess.run(["notify-send", "Assistant", message], check=True, timeout=3)
+    except (OSError, subprocess.SubprocessError) as exc:
+        audit.warning("Pause notification failed: %s", type(exc).__name__)
+
+
+def _listen_for_wake(state: _Activation, model, generation: int) -> None:
+    import sounddevice as sd
+
+    with state.microphone:
+
+        def listening() -> bool:
+            return (
+                not state.stop.is_set()
+                and not state.busy
+                and not state.ready()
+                and state.pause_changes == generation
+                and not state.paused
+            )
+
+        if not listening():
+            return
+        model.reset()
+        with sd.InputStream(
+            samplerate=config.SAMPLE_RATE, channels=1, dtype="int16", blocksize=1280
+        ) as stream:
+            while listening():
+                if stream.read_available < 1280:
+                    state.stop.wait(0.02)
+                    continue
+                frame, overflow = stream.read(1280)
+                if overflow:
+                    model.reset()
+                    continue
+                scores = model.predict(frame.reshape(-1))
+                if (
+                    listening()
+                    and max(scores.values(), default=0) > config.WAKE_THRESHOLD
+                ):
+                    state.detected = generation
+                    return
+
+
+def _wake_loop(state: _Activation, audit: logging.Logger) -> None:
+    model = None
+    failed = False
+    generation = 0
+    while not state.stop.is_set():
+        if generation != state.pause_changes:
+            generation = state.pause_changes
+            _notify_pause(bool(generation % 2), audit)
+            failed = False
+        if failed or state.paused or state.busy or state.ready():
+            state.stop.wait(0.05)
+            continue
+        try:
+            if model is None:
+                model = _load_wake_model()
+            _listen_for_wake(state, model, generation)
+        except Exception as exc:  # noqa: BLE001 - keep hotkey activation available after device/model errors
+            audit.warning("Wake listener unavailable: %s", type(exc).__name__)
+            failed = True
+
+
+@contextmanager
+def _wake_worker(state: _Activation, audit: logging.Logger) -> Iterator[None]:
+    worker = threading.Thread(
+        target=_wake_loop, args=(state, audit), name="wake-word", daemon=True
+    )
+    worker.start()
+    try:
+        yield
+    finally:
+        state.stop.set()
+        worker.join(timeout=5)
+
+
 def _stop(*_: object) -> None:
     raise SystemExit(0)
 
 
 def main() -> None:
-    """Run the M3 console loop with private state and offline model settings."""
+    """Run the assistant with hotkey and wake-word activation or typed input."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--text", action="store_true", help="Read typed commands")
     options = parser.parse_args()
     _configure_runtime()
-    with pid_file(), action_log() as audit:
-        _command_loop(options.text, audit)
+    state = None if options.text else _Activation()
+    with _user_signals(state), pid_file(), action_log() as audit:
+        if state is None:
+            _command_loop(True, audit)
+        else:
+            with _wake_worker(state, audit):
+                _command_loop(False, audit, state)
 
 
 def _configure_runtime() -> None:
@@ -274,11 +412,26 @@ def _configure_runtime() -> None:
     signal.signal(signal.SIGTERM, _stop)
 
 
-def _command_loop(text_mode: bool, audit: logging.Logger) -> None:
+def _command_loop(
+    text_mode: bool, audit: logging.Logger, state: _Activation | None = None
+) -> None:
     history: list[dict[str, str]] = []
     while True:
         try:
-            text = (input("> ") if text_mode else record_until_silence()).strip()
+            if text_mode:
+                text = input("> ").strip()
+            else:
+                assert state is not None
+                if not state.ready():
+                    time.sleep(0.05)
+                    continue
+                state.busy = True
+                state.hotkey = False
+                state.detected = None
+                # Wait until the wake stream has exited before opening the recorder.
+                with state.microphone:
+                    speak("Yes?")
+                    text = record_until_silence().strip()
             if text:
                 handle(text, history, audit)
         except (KeyboardInterrupt, EOFError):
@@ -299,6 +452,8 @@ def _command_loop(text_mode: bool, audit: logging.Logger) -> None:
             audit.warning("Request failed: %s", type(exc).__name__)
             speak("Could not complete the request.")
         finally:
+            if state is not None:
+                state.busy = False
             del history[:-6]
 
 
