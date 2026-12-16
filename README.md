@@ -1,57 +1,66 @@
-# Offline personal assistant for Ubuntu
+# Local Assistant for Ubuntu
 
-Speak or type a request to control a Wayland desktop or ask about the machine. For example, “open calculator” opens the allowlisted local app, “pause the music and set volume to 30” performs both actions, and “what’s using my disk space?” can request a disk report.
+Local Assistant turns spoken or typed requests into desktop actions on Ubuntu Wayland. You can open Calculator, pause music, adjust the volume, or ask how much disk space is available. Speech recognition and language inference run on the machine, and Piper reads the result aloud.
 
-Speech recognition, tool selection, and speech synthesis use local models. The default language model is Qwen2.5-3B-Instruct Q4_K_M, loaded in-process. Python validates tool names and arguments before running an action. Opening a web page or searching hands the address or query to Brave, which can use its own network access.
+The default language model is **Qwen2.5-3B-Instruct Q4_K_M**, loaded in-process through llama.cpp. It proposes a tool and arguments as structured JSON. Python checks that choice against a registry of 33 tools before anything runs.
 
-## Run
+## Try it
 
-Use the project virtual environment with the local model files named in [config.py](config.py). Start from the project root in a logged-in desktop session with a private `XDG_RUNTIME_DIR`. The absolute script path below also gives the hotkey script the process identity it expects.
+| Request | What to expect |
+|---|---|
+| “Open calculator” | Launches the allowlisted GNOME Calculator application if installed. |
+| “Pause the music and set volume to 30” | Pauses playback and requests 30% volume on the default audio output. |
+| “How much disk space is free?” | Can call the disk-usage tool and summarize its report. |
+| “Close calculator” | Shows a confirmation dialog before closing the application under the default settings. |
+
+## Run locally
+
+Use an Ubuntu graphical session with a private `XDG_RUNTIME_DIR`. The commands below assume the repository is in `~/assistant`, its virtual environment is ready, and local model files are in `models/`. For a fresh checkout, follow the [setup playbook](docs/SETUP_PLAYBOOK.md). The model filenames, voice, wake word, and CPU settings are defined in [config.py](config.py).
 
 **Voice mode**
 
 ```bash
+cd ~/assistant
 .venv/bin/python "$PWD/main.py"
 ```
 
-Say **“Hey Jarvis”**, wait for **“Yes?”**, then give the command. A configured hotkey can send `SIGUSR1` to start listening. A second shortcut can send `SIGUSR2` to pause or resume wake-word listening. Pausing closes the wake microphone stream and leaves hotkey activation available.
+Say **“Hey Jarvis”**, wait for **“Yes?”**, then give your request. If you configure desktop shortcuts, `SIGUSR1` starts listening and `SIGUSR2` pauses or resumes the wake listener. Pausing releases its microphone stream. The activation hotkey still works while paused.
 
 **Typed input**
 
 ```bash
+cd ~/assistant
 .venv/bin/python "$PWD/main.py" --text
 ```
 
-Type one request per line. Replies still use Piper speech. Press Ctrl+C to exit either mode. The assistant maintains `$XDG_RUNTIME_DIR/assistant.pid` while running and removes it on orderly exit.
+Type one request per line. Replies are spoken in this mode too. Press **Ctrl+C** to exit. The assistant keeps its PID in `$XDG_RUNTIME_DIR/assistant.pid` and removes it on orderly shutdown.
 
 ## OS setup
 
 See [docs/OS_SETUP.md](docs/OS_SETUP.md)
 
-## Architecture
+## How a request runs
 
 ```mermaid
 flowchart TD
-    Wake["Wake word or activation hotkey"] --> Mic["16 kHz microphone capture and silence detection"]
-    Mic --> STT["Local faster-whisper"]
-    STT --> Decide["Explicit command matching or local LLM with JSON schema"]
+    Wake["Wake word or hotkey"] --> Mic["Microphone and voice activity detection"]
+    Mic --> Whisper["faster-whisper · local transcription"]
+    Whisper --> Decide["Explicit command match or local LLM"]
     Typed["Typed request"] --> Decide
-    Decide -->|Tool choice| Gate["Registry, argument validation and risk check"]
-    Decide -->|Chat reply| Speak["Piper to aplay"]
-    Gate -->|safe| Tool["Registered Python tool"]
-    Gate -->|confirm| Confirm["Check lock, ask for approval, recheck lock"]
-    Confirm -->|Approved and unlocked| Tool
-    Gate --> Audit["Private action log"]
-    Confirm --> Audit
-    Tool -->|Short result| Speak
-    Tool -->|Long result| Summary["Local summarizer with no tools"]
-    Summary --> Speak
-    Tool -->|Launch request| Launcher["User systemd manager starts desktop app"]
+    Decide -->|Tool choice| Gate["Validate name, arguments and risk"]
+    Decide -->|Chat reply| Voice["Piper and aplay"]
+    Gate -->|Safe| Tool["Registered Python tool"]
+    Gate -->|Confirmation required| Confirm["Check lock state and ask for approval"]
+    Confirm -->|Approved and still unlocked| Tool
+    Gate --> Log["Private action log"]
+    Tool -->|Short result| Voice
+    Tool -->|Long result| Summary["Local summarizer without tools"]
+    Summary --> Voice
 ```
 
-## Tools
+## Tool reference
 
-The seven tools in the last row require confirmation. With the default settings, the dialog shows the proposed action and arguments, defaults to **No**, and expires after 20 seconds. A locked or unverifiable session blocks those actions. Exact commands, arguments, and timeouts are in the [tool reference](docs/TOOLS.md).
+Safe tools run after validation. The seven tools in the last row also require approval. The [full tool reference](docs/TOOLS.md) lists parameters, exact commands, timeouts, and the app allowlist.
 
 | Purpose | Registered tools |
 |---|---|
@@ -62,9 +71,20 @@ The seven tools in the last row require confirmation. With the default settings,
 | Read-only diagnostics | `disk_usage`, `biggest_folders`, `recent_errors`, `previous_boot_errors`, `failed_services`, `kernel_warnings`, `crash_reports`, `memory_status`, `top_processes` |
 | Confirmation required | `close_app`, `shutdown`, `reboot`, `disk_health`, `apt_cleanup`, `vacuum_logs`, `clear_user_cache` |
 
-## Known limitations
+## Privacy and limitations
 
-- CPU transcription, first-time model loading, tool selection, and spoken replies can each add latency. A valid tool choice can still misunderstand the request.
-- Wayland support covers launching apps and opening new Brave tabs or windows. Switching or closing existing tabs and manipulating windows are outside the tool set. Desktop tools also depend on the corresponding application, device, or utility being available.
-- File search covers visible, permitted paths under home. Diagnostics report evidence for a person to interpret. A timeout can occur after an action has already taken effect.
-- The run commands above launch Python directly. Enforced network isolation depends on how the process is launched and the host rules applied to it. Apps launched by the user systemd manager can have network access. The [threat model](THREAT_MODEL.md) and [security policy](SECURITY.md) describe this boundary.
+- **Audio and history.** Microphone samples stay in memory. The conversation retains user text and executed tool names. Tool output and summaries stay out of history. Tool activity and denied confirmations are recorded in the private `logs/actions.log`.
+- **Confirmation.** The default Zenity dialog selects **No** and expires after 20 seconds. A locked or unverifiable session blocks confirmation-required actions. If a tool times out after making a change, check its state before retrying.
+- **Network boundary.** Local inference works offline. Enforcing a network block for the assistant process requires host configuration. Brave starts through the user systemd manager and can send a URL or search query over its own connection. See the [threat model](THREAT_MODEL.md) and [security reporting guide](SECURITY.md).
+- **Desktop and performance.** Wayland support includes launching apps and opening Brave tabs or windows. Switching existing tabs and moving windows are outside the tool set. First-time model loading, CPU inference, and speech synthesis can add latency.
+
+## Development checks
+
+The test suite uses mocked models, devices, and system calls. On Linux, the tests require only pytest and its dependencies. From a development environment with pytest and Ruff installed, run:
+
+```bash
+.venv/bin/python -m pytest -q
+.venv/bin/ruff check .
+```
+
+The [GitHub Actions workflow](.github/workflows/ci.yml) runs the tests on Python 3.12 and 3.14, checks lint, and audits the runtime and development dependency lists on every push.
